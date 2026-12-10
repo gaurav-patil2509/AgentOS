@@ -12,6 +12,12 @@ def route_after_agent(state: AgentState) -> str:
 
 
 def route_after_permission(state: AgentState) -> str:
+    if state.get("denials"):
+        return "reject_calls"
+    return "human_approval" if state.get("pending_approval") else "tools"
+
+
+def route_after_approval(state: AgentState) -> str:
     return "reject_calls" if state.get("denials") else "tools"
 
 

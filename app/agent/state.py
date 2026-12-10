@@ -14,5 +14,6 @@ class AgentState(TypedDict, total=False):
     steps: int                                             # tool rounds used in this task
     denials: list[dict[str, Any]]                          # permission verdicts that blocked a call
     actions: Annotated[list[dict[str, Any]], operator.add] # audit trail of tool outcomes (all tasks)
+    pending_approval: dict[str, Any] | None                # set when a human must approve the next tool batch
     final_response: str | None
     stop_reason: str | None                                # None | "step_limit"

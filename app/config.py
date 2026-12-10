@@ -34,16 +34,16 @@ class Settings(BaseSettings):
 
     # --- general ---
     app_name: str = "Windows AI Computer Agent"
-    app_version: str = "0.1.0-m1"
+    app_version: str = "0.2.0-m2"
     log_level: str = "INFO"
     log_file: str = ""
     allowed_hosts: Annotated[list[str], NoDecode] = ["127.0.0.1", "localhost"]
 
     # --- LLM (provider independent, OpenAI-compatible) ---
-    llm_provider: str = "openrouter"
-    llm_base_url: str = "https://openrouter.ai/api/"
+    llm_provider: str = "openai"
+    llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
-    llm_model: str = "liquid/lfm-3-1.7b:free"
+    llm_model: str = ""
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_timeout_seconds: float = 60.0
     llm_max_retries: int = 2
@@ -61,8 +61,21 @@ class Settings(BaseSettings):
     launch_verify_timeout_seconds: float = 8.0
 
     # --- permissions ---
-    enabled_max_permission_level: int = Field(default=2, ge=1, le=5)
+    enabled_max_permission_level: int = Field(default=3, ge=1, le=5)
     auto_approve_max_level: int = Field(default=2, ge=1, le=5)
+
+    # --- filesystem limits (Milestone 2) ---
+    fs_max_read_bytes: int = 100_000              # max text returned by one read_file call
+    fs_max_read_lines: int = 400                  # max lines returned by one read_file call
+    fs_max_readable_file_bytes: int = 20_000_000  # read_file refuses bigger files (use search instead)
+    fs_max_list_entries: int = 200                # page size ceiling for list_directory
+    fs_max_search_results: int = 100              # page size ceiling for searches
+    fs_max_scan_files: int = 20_000               # files examined per search
+    fs_max_content_file_bytes: int = 2_000_000    # files bigger than this are skipped by content search
+    fs_search_time_budget_seconds: float = 10.0   # wall-clock cap per search
+    fs_max_write_bytes: int = 1_000_000           # max content accepted by create_file / write_file
+    fs_max_copy_files: int = 2_000
+    fs_max_copy_bytes: int = 200_000_000
 
     # --- agent ---
     agent_max_steps: int = Field(default=8, ge=1, le=30)

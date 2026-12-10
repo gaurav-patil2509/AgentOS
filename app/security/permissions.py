@@ -1,4 +1,4 @@
-"""Five-level permission model. Milestone 1 enables levels 1-2 only."""
+"""Five-level permission model. Milestone 2 enables levels 1-3 (level 3 needs approval by default)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,7 +33,7 @@ class PermissionDecision:
 _LEVEL_DESCRIPTIONS = {
     PermissionLevel.READ: "List/search/read within allowed directories; inspect applications.",
     PermissionLevel.APPLICATION_CONTROL: "Open applications, folders and files.",
-    PermissionLevel.WRITE: "Create/edit/rename/move/copy files (Milestone 2).",
+    PermissionLevel.WRITE: "Create/edit/rename/move/copy/delete files (Milestone 2).",
     PermissionLevel.COMMAND_EXECUTION: "Run approved commands (Milestone 4).",
     PermissionLevel.PRIVILEGED: "Administrator operations (never enabled by default).",
 }
@@ -49,14 +49,14 @@ class PermissionManager:
         self.enabled_max_level = PermissionLevel(enabled_max_level)
         self.auto_approve_max_level = PermissionLevel(min(auto_approve_max_level, enabled_max_level))
 
-    def evaluate(self, tool_name: str, level: PermissionLevel) -> PermissionDecision:
+    def evaluate(self, tool_name: str, level: PermissionLevel, force_approval: bool = False) -> PermissionDecision:
         if level > self.enabled_max_level:
             return PermissionDecision(
                 Decision.DENY, level,
                 f"'{tool_name}' needs permission level {int(level)} ({level.name}) but this installation "
                 f"only enables levels up to {int(self.enabled_max_level)}.",
             )
-        if level > self.auto_approve_max_level:
+        if level > self.auto_approve_max_level or force_approval:  # force_approval: e.g. delete, always asks
             return PermissionDecision(
                 Decision.REQUIRE_APPROVAL, level,
                 f"'{tool_name}' (level {int(level)}, {level.name}) requires human approval.",

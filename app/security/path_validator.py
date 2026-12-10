@@ -22,6 +22,11 @@ DEFAULT_BLOCKED_FILE_PATTERNS = (
     "*.key", "*.ppk", "*.kdbx", ".git-credentials", ".npmrc", ".pypirc", ".netrc",
     "credentials", "credentials.*", "secrets.*", "*.secret", "known_hosts",
 )
+# Files of these types may never be CREATED/RENAMED-TO by the agent (they would be runnable code on Windows).
+WRITE_BLOCKED_EXTENSIONS = {
+    ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".msi", ".msp",
+    ".scr", ".lnk", ".pif", ".hta", ".reg", ".cpl", ".dll", ".url", ".appx", ".msix",
+}
 _WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
@@ -100,6 +105,44 @@ class PathValidator:
             if kind == "file" and not resolved.is_file():
                 raise PathValidationError("not_a_file", f"Not a file: {resolved}", raw)
         return resolved
+
+    # ----------------------------------------------------- Milestone 2: write-side checks
+    def is_root(self, path: Path) -> bool:
+        return any(_norm(path) == _norm(r) for r in self.allowed_roots)
+
+    def is_blocked(self, path: Path) -> bool:
+        """True if a (directory) path sits in a blocked location. Used to prune searches/copies."""
+        try:
+            self._check_blocked(path, str(path))
+            return False
+        except PathValidationError:
+            return True
+
+    def validate_modifiable(self, raw: str, kind: Kind = "any") -> Path:
+        """An EXISTING path that may be renamed/moved/copied/deleted/overwritten."""
+        p = self.validate(raw, kind=kind)
+        if self.is_root(p):
+            raise PathValidationError("protected_root", "Approved root directories themselves cannot be modified.", raw)
+        if ".git" in (part.lower() for part in p.parts):
+            raise PathValidationError("blocked_location", "Changing anything inside a .git directory is blocked.", raw)
+        return p
+
+    def validate_write_target(self, raw: str, *, must_not_exist: bool = True, require_parent: bool = True) -> Path:
+        """A path the agent wants to CREATE (new file/dir, rename or move destination)."""
+        p = self.validate(raw, kind="any", must_exist=False)
+        if self.is_root(p):
+            raise PathValidationError("protected_root", "Approved root directories themselves cannot be modified.", raw)
+        if ".git" in (part.lower() for part in p.parts):
+            raise PathValidationError("blocked_location", "Writing inside a .git directory is blocked.", raw)
+        if p.suffix.lower() in WRITE_BLOCKED_EXTENSIONS:
+            raise PathValidationError(
+                "executable_blocked", f"Creating '{p.suffix}' files is blocked (they could be executed by Windows).", raw)
+        if require_parent and not p.parent.is_dir():
+            raise PathValidationError(
+                "parent_not_found", f"Parent folder does not exist: {p.parent}. Create it first.", raw)
+        if must_not_exist and p.exists():
+            raise PathValidationError("already_exists", f"Already exists: {p}. Existing items are never overwritten here.", raw)
+        return p
 
     def is_blocked_name(self, name: str) -> bool:
         n = name.lower()

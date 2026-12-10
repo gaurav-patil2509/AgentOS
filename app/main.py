@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.api import agent, chat, system
+from app.api import agent, chat, system, tasks
 from app.api.deps import Container
 from app.config import Settings, get_settings
 from app.errors import AppError
@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         yield
 
     app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan,
-                  description="Local Windows computer-control agent (LangGraph). Milestone 1: applications, folders, files.")
+                  description="Local Windows computer-control agent (LangGraph). Milestone 2: applications, folders, filesystem read/search/write (writes need approval).")
     # Mitigates DNS-rebinding attacks against a local server that can launch programs.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
@@ -60,7 +60,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         log.exception("Unhandled error")
         return JSONResponse(status_code=500, content={"error": "internal_error", "message": "Unexpected server error."})
 
-    for r in (system.router, agent.router, chat.router):
+    for r in (system.router, agent.router, tasks.router, chat.router):
         app.include_router(r)
     return app
 

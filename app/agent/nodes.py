@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, trim_messages
+from langgraph.types import interrupt
 
 from app.agent.prompts import build_system_prompt
 from app.agent.state import AgentState
 from app.config import Settings
-from app.security.permissions import PermissionManager
+from app.security.permissions import Decision, PermissionLevel, PermissionManager
 from app.tools.registry import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -23,6 +25,14 @@ def _content_text(msg: AIMessage) -> str:
     return " ".join(b.get("text", "") for b in msg.content if isinstance(b, dict)).strip()
 
 
+def _preview_args(args: dict[str, Any]) -> dict[str, Any]:
+    """Arguments shown to the human for approval: long text is shortened, nothing is hidden otherwise."""
+    out: dict[str, Any] = {}
+    for k, v in args.items():
+        out[k] = v[:300] + f"... [{len(v)} characters in total]" if isinstance(v, str) and len(v) > 300 else v
+    return out
+
+
 class AgentNodes:
     def __init__(self, llm: BaseChatModel, registry: ToolRegistry, permissions: PermissionManager, settings: Settings):
         self.llm_with_tools = llm.bind_tools(registry.tools)
@@ -32,7 +42,7 @@ class AgentNodes:
 
     # 1. Context preparation: reset per-task counters. History itself is restored by the checkpointer.
     def prepare_context(self, state: AgentState) -> dict[str, Any]:
-        return {"steps": 0, "denials": [], "final_response": None, "stop_reason": None}
+        return {"steps": 0, "denials": [], "pending_approval": None, "final_response": None, "stop_reason": None}
 
     # 2. Understand + plan + select tools: the LLM decides (no keyword routing anywhere).
     async def agent(self, state: AgentState) -> dict[str, Any]:
@@ -45,22 +55,52 @@ class AgentNodes:
         return {"messages": [response]}
 
     # 3. Permission validation of every requested tool call BEFORE anything executes.
+    #    DENY -> whole batch refused.  REQUIRE_APPROVAL -> routed to the human_approval node.
     def permission_check(self, state: AgentState) -> dict[str, Any]:
         last: AIMessage = state["messages"][-1]
-        denials = []
+        write_calls = [c for c in last.tool_calls
+                       if (sp := self.registry.specs.get(c["name"])) is not None and sp.level >= PermissionLevel.WRITE]
+        denials: list[dict[str, Any]] = []
+        needs_approval: list[dict[str, Any]] = []
         for call in last.tool_calls:
             spec = self.registry.specs.get(call["name"])
             if spec is None:
                 denials.append({"id": call["id"], "tool": call["name"], "decision": "deny",
                                 "reason": f"Unknown tool '{call['name']}'."})
                 continue
-            verdict = self.permissions.evaluate(spec.name, spec.level)
-            if not verdict.allowed:
-                denials.append({"id": call["id"], "tool": spec.name, "decision": verdict.decision.value,
-                                "reason": verdict.reason})
-        return {"denials": denials}
+            if len(write_calls) > 1 and spec.level >= PermissionLevel.WRITE:
+                # parallel tool calls run concurrently: dependent writes (mkdir then create_file) would race.
+                denials.append({"id": call["id"], "tool": spec.name, "decision": "deny",
+                                "reason": "Only one write operation may be requested per step. Issue write "
+                                          "operations one at a time and wait for each result."})
+                continue
+            verdict = self.permissions.evaluate(spec.name, spec.level, spec.force_approval)
+            if verdict.decision is Decision.DENY:
+                denials.append({"id": call["id"], "tool": spec.name, "decision": "deny", "reason": verdict.reason})
+            elif verdict.decision is Decision.REQUIRE_APPROVAL:
+                needs_approval.append({"id": call["id"], "tool": spec.name, "level": spec.level.name,
+                                       "arguments": _preview_args(call["args"]), "reason": verdict.reason})
+        pending = None
+        if needs_approval and not denials:
+            pending = {"approval_id": uuid.uuid4().hex[:12], "task_id": state.get("task_id"), "calls": needs_approval}
+        return {"denials": denials, "pending_approval": pending}
 
-    # 3b. If anything was denied, nothing in the batch runs; every call gets a ToolMessage (valid history).
+    # 3a. Human-in-the-loop. interrupt() pauses the graph and persists state in the checkpointer; the API returns
+    #     "awaiting_approval". Command(resume=...) re-enters this node and interrupt() returns the human's decision.
+    #     Approval covers exactly this batch (identified by approval_id) - never later actions.
+    def human_approval(self, state: AgentState) -> dict[str, Any]:
+        pending = state["pending_approval"]
+        decision = interrupt({"type": "approval_request", **pending})
+        if (isinstance(decision, dict) and decision.get("approved") is True
+                and decision.get("approval_id") == pending["approval_id"]):
+            return {"pending_approval": None}
+        why = decision.get("reason") if isinstance(decision, dict) else None
+        return {"pending_approval": None,
+                "denials": [{"id": c["id"], "tool": c["tool"], "decision": "rejected",
+                             "reason": f"The user REJECTED '{c['tool']}'." + (f" Reason: {why}" if why else "")}
+                            for c in pending["calls"]]}
+
+    # 3b. If anything was denied/rejected, nothing in the batch runs; every call gets a ToolMessage (valid history).
     def reject_calls(self, state: AgentState) -> dict[str, Any]:
         last: AIMessage = state["messages"][-1]
         denied = {d["id"]: d for d in state["denials"]}
@@ -68,10 +108,10 @@ class AgentNodes:
         for call in last.tool_calls:
             d = denied.get(call["id"])
             if d:
-                body = {"success": False, "verified": False, "status": "permission_denied",
-                        "message": d["reason"] + (" Human approval is not available in this milestone."
-                                                  if d["decision"] == "require_approval" else ""),
-                        "error_code": "permission_denied", "data": {}}
+                status = "rejected_by_user" if d["decision"] == "rejected" else "permission_denied"
+                body = {"success": False, "verified": False, "status": status,
+                        "message": d["reason"] + " Do not retry this action unless the user asks again.",
+                        "error_code": status, "data": {}}
             else:
                 body = {"success": False, "verified": False, "status": "skipped",
                         "message": "Not executed because another tool call in the same step was denied. "

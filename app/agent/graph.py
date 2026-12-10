@@ -1,8 +1,9 @@
-"""LangGraph StateGraph assembly.
+r"""LangGraph StateGraph assembly.
 
 START -> prepare_context -> agent --(tool calls?)--> permission_check --(denied?)--> reject_calls --> agent
-                              |                                          |
-                              |                                       (allowed) -> tools -> verify_result --(limit?)--> finalize
+                              |                          |   \--(needs approval)--> human_approval --(rejected)--> reject_calls
+                              |                          |                              \--(approved)--+
+                              |                       (allowed) -----------------------------------> tools -> verify_result --(limit?)--> finalize
                               |                                                                  |                          ^
                               +--(no tool calls)--------------------------------------------> finalize     (else) -> agent  |
 finalize -> END
@@ -29,6 +30,7 @@ def build_graph(llm: BaseChatModel, registry: ToolRegistry, permissions: Permiss
     g.add_node("prepare_context", n.prepare_context)
     g.add_node("agent", n.agent)
     g.add_node("permission_check", n.permission_check)
+    g.add_node("human_approval", n.human_approval)
     g.add_node("reject_calls", n.reject_calls)
     g.add_node("tools", ToolNode(registry.tools, handle_tool_errors=True))
     g.add_node("verify_result", n.verify_result)
@@ -37,7 +39,8 @@ def build_graph(llm: BaseChatModel, registry: ToolRegistry, permissions: Permiss
     g.add_edge(START, "prepare_context")
     g.add_edge("prepare_context", "agent")
     g.add_conditional_edges("agent", routing.route_after_agent, ["permission_check", "finalize"])
-    g.add_conditional_edges("permission_check", routing.route_after_permission, ["reject_calls", "tools"])
+    g.add_conditional_edges("permission_check", routing.route_after_permission, ["reject_calls", "human_approval", "tools"])
+    g.add_conditional_edges("human_approval", routing.route_after_approval, ["reject_calls", "tools"])
     g.add_edge("reject_calls", "agent")
     g.add_edge("tools", "verify_result")
     g.add_conditional_edges("verify_result", routing.route_after_verify, ["agent", "finalize"])
