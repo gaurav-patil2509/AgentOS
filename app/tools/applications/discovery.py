@@ -53,7 +53,7 @@ SHELL_LIKE = {"cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "reged
 @dataclass(frozen=True)
 class AppEntry:
     name: str
-    source: str            # configured | builtin | start_menu | start_apps | path
+    source: str            # configured | builtin | start_menu | start_apps | app_paths | path
     launch_kind: str       # exe | shortcut | appsfolder
     target: str            # exe path, .lnk path or AppUserModelID
     process_names: tuple[str, ...] = ()
@@ -143,6 +143,40 @@ class ApplicationIndex:
             data = [data]
         return [AppEntry(d["Name"], "start_apps", "appsfolder", d["AppID"])
                 for d in data if d.get("Name") and d.get("AppID")]
+    
+    @staticmethod
+    def _scan_app_paths() -> list[AppEntry]:
+        """Windows 'App Paths' registry keys: installers register apps here even when they add no Start Menu shortcut.
+        Read-only registry access (HKLM + HKCU), no admin needed."""
+        if sys.platform != "win32":
+            return []
+        import winreg
+        out: list[AppEntry] = []
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                root = winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths")
+            except OSError:
+                continue
+            with root:
+                i = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(root, i)
+                    except OSError:
+                        break
+                    i += 1
+                    stem = Path(sub).stem.lower()
+                    if not sub.lower().endswith(".exe") or stem in PATH_DENYLIST or stem in SHELL_LIKE:
+                        continue
+                    try:
+                        with winreg.OpenKey(root, sub) as sk:
+                            raw, _ = winreg.QueryValueEx(sk, "")
+                    except OSError:
+                        continue
+                    path = os.path.expandvars(str(raw).strip().strip('"'))
+                    if path.lower().endswith(".exe") and Path(path).is_file():
+                        out.append(AppEntry(Path(sub).stem, "app_paths", "exe", path, (sub.lower(),)))
+        return out
 
     def _configured_entries(self) -> list[AppEntry]:
         out: list[AppEntry] = []
@@ -173,7 +207,7 @@ class ApplicationIndex:
     def _build(self) -> dict[str, AppEntry]:
         entries: dict[str, AppEntry] = {}
         ordered = [*self._configured_entries(), *self._builtin_entries(),
-                   *self._scan_start_menu(), *self._scan_start_apps()]
+                   *self._scan_start_menu(), *self._scan_start_apps(), *self._scan_app_paths()]
         for e in ordered:
             key = ALIASES.get(normalize(e.name), normalize(e.name))
             if key and key not in entries:

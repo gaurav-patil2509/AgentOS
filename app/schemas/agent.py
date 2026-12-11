@@ -30,6 +30,7 @@ class ApprovalCall(BaseModel):
     level: str
     arguments: dict[str, Any] = Field(description="Exactly what will run if you approve (long text is shortened).")
     reason: str
+    details: str | None = Field(default=None, description="Dry run of what approving will do, e.g. which windows will be closed.")
 
 
 class ApprovalRequest(BaseModel):

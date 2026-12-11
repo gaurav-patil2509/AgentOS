@@ -126,7 +126,9 @@ class AgentService:
         if interrupts:
             payload = dict(interrupts[0].value)
             self._pending[task_id] = PendingApproval(task_id, conv, payload["approval_id"], payload)
-            summary = "; ".join(f"{c['tool']}({', '.join(f'{k}={v!r}' for k, v in c['arguments'].items())})" for c in payload["calls"])
+            #summary = "; ".join(f"{c['tool']}({', '.join(f'{k}={v!r}' for k, v in c['arguments'].items())})" for c in payload["calls"])
+            summary = "; ".join(f"{c['tool']}({', '.join(f'{k}={v!r}' for k, v in c['arguments'].items())})"
+                                + (f" -> {c['details']}" if c.get("details") else "") for c in payload["calls"])
             text = (f"Waiting for your approval before anything is changed: {summary}. "
                     f"Approve with POST /api/tasks/{task_id}/approve or reject with /reject, using approval_id '{payload['approval_id']}'.")
             return AgentResult(task_id, conv, "awaiting_approval", text, actions, final.get("steps", 0), duration, payload)

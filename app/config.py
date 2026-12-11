@@ -34,7 +34,7 @@ class Settings(BaseSettings):
 
     # --- general ---
     app_name: str = "Windows AI Computer Agent"
-    app_version: str = "0.2.0-m2"
+    app_version: str = "0.3.0-m3"
     log_level: str = "INFO"
     log_file: str = ""
     allowed_hosts: Annotated[list[str], NoDecode] = ["127.0.0.1", "localhost"]
@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     app_mappings: dict[str, dict[str, Any]] = {}
     app_discovery_cache_seconds: int = 300
     launch_verify_timeout_seconds: float = 8.0
+    window_action_timeout_seconds: float = 5.0    # how long focus/close wait to OBSERVE the result (Milestone 3)
+    window_title_max_chars: int = 120             # window titles are shortened before they reach the LLM
 
     # --- permissions ---
     enabled_max_permission_level: int = Field(default=3, ge=1, le=5)

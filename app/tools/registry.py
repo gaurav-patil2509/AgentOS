@@ -19,6 +19,7 @@ from app.tools.files import writer as W
 from app.tools.folders import folders as D
 from app.tools.results import ToolResult
 from app.tools.system import system_info as S
+from app.tools.applications import window_control as WC
 
 log = logging.getLogger("app.tools")
 
@@ -39,7 +40,20 @@ class ListAppsArgs(BaseModel):
 class RunningArgs(BaseModel):
     name_filter: str | None = Field(default=None, description="Optional substring of a process name, e.g. 'code'.")
 
+class WindowListArgs(BaseModel):
+    name_filter: str | None = Field(default=None, description="Optional application name or part of a window title, e.g. 'chrome'.")
+    limit: int = Field(default=50, ge=1, le=100)
 
+
+class WindowTargetArgs(BaseModel):
+    name: str | None = Field(default=None, description="Application name or part of a window title, e.g. 'VS Code', 'Chrome', 'Notepad'.")
+    window_id: int | None = Field(default=None, description="Exact window_id from list_windows. Use it when several windows match.")
+
+
+class CloseArgs(WindowTargetArgs):
+    close_all: bool = Field(default=False, description="Close ALL matching windows of the SAME application. "
+                            "Only when the user clearly wants every window closed.")
+    
 class FolderTargetArgs(BaseModel):
     target: str = Field(description="One of: 'desktop', 'documents', 'downloads', 'projects', a configured project "
                         "name (e.g. 'VisionOccupancy'), a folder name, or an absolute path.")
@@ -136,6 +150,7 @@ class ToolSpec:
     args_schema: type[BaseModel]
     func: Callable[..., ToolResult]
     force_approval: bool = False   # ask the human even if auto-approve would allow this level
+    preview: Callable[..., str] | None = None   # dry run: tells the human EXACTLY what approval would do
 
 
 class ToolRegistry:
@@ -151,7 +166,8 @@ class ToolRegistry:
                      ListAppsArgs, lambda query=None, limit=50: S.list_installed_applications(ctx, query, limit)),
             ToolSpec("check_application_installed", L1, "Check whether a named application is installed and where its executable is.",
                      AppNameArgs, lambda name: S.check_application_installed(ctx, name)),
-            ToolSpec("list_running_applications", L1, "List running processes grouped by name (names/counts only).",
+            ToolSpec("list_running_applications", L1, "List background PROCESS names and counts only. For what the user "
+                     "sees as open/running applications use list_windows instead.",
                      RunningArgs, lambda name_filter=None: ToolResult.ok("Running processes listed.", processes=_list_running(name_filter))),
             ToolSpec("list_configured_projects", L1, "List configured project folders and whether each exists and is approved.",
                      NoArgs, lambda: S.list_configured_projects(ctx)),
@@ -174,6 +190,19 @@ class ToolRegistry:
                      PathArgs, lambda path: F.open_file(ctx, path)),
             ToolSpec("open_file_with_application", L2, "Open an existing approved file with a specific application.",
                      OpenWithArgs, lambda path, application: F.open_file_with_application(ctx, path, application)),
+                        # ---- Milestone 3: windows / running applications ----
+            ToolSpec("list_windows", L1, "List the open application windows (title, application, minimized/foreground, window_id), "
+                     "topmost first. Use for 'what is running/open'.", WindowListArgs,
+                     lambda name_filter=None, limit=50: WC.list_windows(ctx, name_filter, limit)),
+            ToolSpec("get_application_status", L1, "Is an application installed and/or running? Returns its launch target and open windows.",
+                     AppNameArgs, lambda name: WC.application_status(ctx, name)),
+            ToolSpec("focus_window", L2, "Bring an open window to the foreground (restores it if minimized) and verify it is active.",
+                     WindowTargetArgs, lambda name=None, window_id=None: WC.focus_window(ctx, name, window_id)),
+            ToolSpec("close_application", L2, "Politely close an application's window(s), like clicking X. NEVER force-kills; the "
+                     "app may refuse (e.g. unsaved work). ALWAYS asks the user first.", CloseArgs,
+                     lambda name=None, window_id=None, close_all=False: WC.close_application(ctx, name, window_id, close_all),
+                     force_approval=True,
+                     preview=lambda name=None, window_id=None, close_all=False: WC.preview_close(ctx, name, window_id, close_all)),
             # ---- Milestone 2: filesystem read (level 1) ----
             ToolSpec("list_directory", L1, "List a folder's contents (folders first, paginated).", ListDirArgs,
                      lambda path, limit=50, offset=0: R.list_directory(ctx, path, limit, offset)),
@@ -223,6 +252,16 @@ class ToolRegistry:
 
         return StructuredTool.from_function(func=run, name=spec.name, description=spec.description,
                                             args_schema=spec.args_schema)
+    def preview(self, tool_name: str, args: dict[str, Any]) -> str | None:
+        """Human-readable dry run for the approval request. Must never break the approval flow."""
+        spec = self.specs.get(tool_name)
+        if spec is None or spec.preview is None:
+            return None
+        try:
+            return spec.preview(**spec.args_schema.model_validate(args).model_dump())
+        except Exception:
+            log.exception("Preview for %s failed", tool_name)
+            return None
 
     def describe(self) -> list[dict]:
         return [{"name": s.name, "permission_level": int(s.level), "level_name": s.level.name,

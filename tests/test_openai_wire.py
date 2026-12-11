@@ -80,7 +80,7 @@ def test_full_roundtrip_over_http(tree, fake_server):
     assert body["response"] == "verified=True status=ok" and body["status"] == "completed"
     # all 14 tool schemas were accepted and sent with the request
     sent = {t["function"]["name"] for t in api.state.requests[0]["tools"]}
-    assert len(sent) == 14 and "open_folder_in_vscode" in sent
+    assert len(sent) == 31 and "open_folder_in_vscode" in sent
     assert api.state.requests[0]["messages"][0]["role"] == "system"
 
 

@@ -79,7 +79,8 @@ class AgentNodes:
                 denials.append({"id": call["id"], "tool": spec.name, "decision": "deny", "reason": verdict.reason})
             elif verdict.decision is Decision.REQUIRE_APPROVAL:
                 needs_approval.append({"id": call["id"], "tool": spec.name, "level": spec.level.name,
-                                       "arguments": _preview_args(call["args"]), "reason": verdict.reason})
+                                       "arguments": _preview_args(call["args"]), "reason": verdict.reason,
+                                       "details": self.registry.preview(spec.name, call["args"])})
         pending = None
         if needs_approval and not denials:
             pending = {"approval_id": uuid.uuid4().hex[:12], "task_id": state.get("task_id"), "calls": needs_approval}
